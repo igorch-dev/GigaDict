@@ -685,7 +685,7 @@ class DictateApp:
         threading.Thread(target=self._check_updates_worker, daemon=True).start()
 
     def _check_updates_worker(self) -> None:
-        api = "https://api.github.com/repos/IgorEvgenievichChebotar/GigaDict/releases/latest"
+        api = "https://api.github.com/repos/igorch-dev/GigaDict/releases/latest"
         try:
             req = urllib.request.Request(api, headers={"User-Agent": "GigaDict"})
             with urllib.request.urlopen(req, timeout=20) as resp:
@@ -735,11 +735,13 @@ class DictateApp:
 
         latest = tag.lstrip("v")
         running = __version__
+        flavor = linux_util.package_flavor("gigadict")
         installed = linux_util.package_version("gigadict")
         log.info(
-            "Обновления: запущена %s, установлена %s, на GitHub %s",
+            "Обновления: запущена %s, установлена %s (%s), на GitHub %s",
             running,
             installed or "—",
+            flavor or "не пакет",
             latest,
         )
         current = max(self._ver_tuple(running), self._ver_tuple(installed or "0"))
@@ -757,15 +759,15 @@ class DictateApp:
                 )
             return
 
-        url = data.get("html_url") or "https://github.com/IgorEvgenievichChebotar/GigaDict/releases/latest"
-        if not installed:
+        url = data.get("html_url") or "https://github.com/igorch-dev/GigaDict/releases/latest"
+        update_cmd = linux_util.update_command()
+        if not installed or not flavor:
+            command_hint = f"\n\nОбновление пакета:\n  {update_cmd}" if update_cmd else ""
             sysutil.message_box(
                 f"Доступна версия {latest} (запущена {running}).\n\n"
-                "GigaDict установлен не из .deb, поэтому автоматическая "
-                "установка недоступна.\n\n"
-                "Обновление для Debian/Ubuntu:\n"
-                "  sudo apt update && sudo apt upgrade\n\n"
-                f"Или скачайте .deb: {url}",
+                "GigaDict установлен не из пакета, поэтому автоматическая "
+                f"установка недоступна.{command_hint}\n\n"
+                f"Или скачайте пакет со страницы релиза:\n{url}",
                 "GigaDict: обновление",
             )
             return
@@ -780,37 +782,50 @@ class DictateApp:
             sysutil.message_box(
                 f"Доступна версия {latest} (у вас {running}).\n\n"
                 "Установите обновление командой:\n"
-                "  sudo apt update && sudo apt upgrade\n\n"
-                f"Или скачайте .deb: {url}",
+                f"  {update_cmd}\n\n"
+                f"Или скачайте пакет: {url}",
                 "GigaDict: обновление",
             )
             return
         if not answer:
             return
 
-        asset = next(
-            (
-                a
-                for a in data.get("assets", [])
-                if a.get("name") == f"gigadict_{latest}_amd64.deb"
-            ),
-            None,
-        )
+        if flavor == "pacman":
+            asset = next(
+                (
+                    a
+                    for a in data.get("assets", [])
+                    if str(a.get("name", "")).startswith(f"gigadict-{latest}-")
+                    and str(a.get("name", "")).endswith("-x86_64.pkg.tar.zst")
+                ),
+                None,
+            )
+            missing = f"В релизе {latest} нет пакета для CachyOS/Arch Linux."
+        else:
+            asset = next(
+                (
+                    a
+                    for a in data.get("assets", [])
+                    if a.get("name") == f"gigadict_{latest}_amd64.deb"
+                ),
+                None,
+            )
+            missing = f"В релизе {latest} нет .deb для amd64."
         if asset is None:
             sysutil.message_box(
-                f"В релизе {latest} нет .deb для amd64.\n\n"
+                f"{missing}\n\n"
                 f"Скачайте вручную: {url}",
                 "GigaDict: обновление",
                 error=True,
             )
             return
 
-        dest = os.path.join(tempfile.gettempdir(), f"gigadict_{latest}_amd64.deb")
+        dest = os.path.join(tempfile.gettempdir(), str(asset["name"]))
         self._notify(f"Скачиваю GigaDict {latest}…", "GigaDict")
         log.info("Скачивание обновления: %s", asset["browser_download_url"])
         urllib.request.urlretrieve(asset["browser_download_url"], dest)
         self._notify("Устанавливаю обновление (нужен пароль)…", "GigaDict")
-        ok, err = linux_util.install_deb(dest)
+        ok, err = linux_util.install_package(dest)
         try:
             os.unlink(dest)
         except OSError:
@@ -820,7 +835,7 @@ class DictateApp:
             sysutil.message_box(
                 f"Не удалось установить обновление:\n{err}\n\n"
                 "Можно обновить вручную:\n"
-                "  sudo apt update && sudo apt upgrade",
+                f"  {update_cmd}",
                 "GigaDict",
                 error=True,
             )

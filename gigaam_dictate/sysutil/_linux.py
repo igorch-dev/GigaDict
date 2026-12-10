@@ -59,8 +59,7 @@ def open_path(path) -> None:
     log.info("Открыть: %s", path)
 
 
-def package_version(package: str = "gigadict") -> str | None:
-    """Версия установленного .deb (None — пакет не установлен)."""
+def _dpkg_version(package: str) -> str | None:
     if not shutil.which("dpkg-query"):
         return None
     try:
@@ -76,6 +75,50 @@ def package_version(package: str = "gigadict") -> str | None:
     if res.returncode == 0 and version:
         return version
     return None
+
+
+def _pacman_version(package: str) -> str | None:
+    if not shutil.which("pacman"):
+        return None
+    try:
+        res = subprocess.run(
+            ["pacman", "-Q", package],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    # "gigadict 0.0.2-1" -> "0.0.2"
+    parts = res.stdout.split()
+    if len(parts) >= 2:
+        return parts[-1].split("-")[0]
+    return None
+
+
+def package_version(package: str = "gigadict") -> str | None:
+    """Версия установленного пакета (.deb или pacman), None — не установлен."""
+    return _dpkg_version(package) or _pacman_version(package)
+
+
+def package_flavor(package: str = "gigadict") -> str | None:
+    """Тип установленного пакета: "deb", "pacman" или None."""
+    if _dpkg_version(package) is not None:
+        return "deb"
+    if _pacman_version(package) is not None:
+        return "pacman"
+    return None
+
+
+def update_command() -> str:
+    """Команда обновления пакетов для текущего дистрибутива."""
+    if shutil.which("pacman"):
+        return "sudo pacman -Syu"
+    if shutil.which("apt-get"):
+        return "sudo apt update && sudo apt upgrade"
+    return ""
 
 
 def ask_yes_no(text: str, title: str = "GigaDict") -> bool | None:
@@ -98,16 +141,10 @@ def ask_yes_no(text: str, title: str = "GigaDict") -> bool | None:
     return None
 
 
-def install_deb(path) -> tuple[bool, str]:
-    """Устанавливает .deb через pkexec (пароль администратора)."""
+def _run_install(script: str) -> tuple[bool, str]:
     pkexec = shutil.which("pkexec")
-    apt = shutil.which("apt-get")
-    if not pkexec or not apt:
-        return False, "Не найдены pkexec или apt-get."
-    script = (
-        "DEBIAN_FRONTEND=noninteractive "
-        f"{shlex.quote(apt)} install -y {shlex.quote(str(path))}"
-    )
+    if not pkexec:
+        return False, "Не найден pkexec."
     try:
         res = subprocess.run(
             [pkexec, "sh", "-c", script],
@@ -126,6 +163,36 @@ def install_deb(path) -> tuple[bool, str]:
         out = out or "Нет прав на установку."
     return False, out[-800:]
 
+
+def install_deb(path) -> tuple[bool, str]:
+    """Устанавливает .deb через pkexec (пароль администратора)."""
+    apt = shutil.which("apt-get")
+    if not apt:
+        return False, "Не найден apt-get."
+    script = (
+        "DEBIAN_FRONTEND=noninteractive "
+        f"{shlex.quote(apt)} install -y {shlex.quote(str(path))}"
+    )
+    return _run_install(script)
+
+
+def install_pacman(path) -> tuple[bool, str]:
+    """Устанавливает пакет Arch/CachyOS через pkexec и pacman."""
+    pacman = shutil.which("pacman")
+    if not pacman:
+        return False, "Не найден pacman."
+    script = f"{shlex.quote(pacman)} -U --noconfirm {shlex.quote(str(path))}"
+    return _run_install(script)
+
+
+def install_package(path) -> tuple[bool, str]:
+    """Устанавливает пакет (.deb или .pkg.tar.zst) через pkexec."""
+    name = str(path)
+    if name.endswith(".deb"):
+        return install_deb(path)
+    if name.endswith((".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz")):
+        return install_pacman(path)
+    return False, f"Неизвестный формат пакета: {name}"
 
 
 def enable_dpi_awareness() -> None:

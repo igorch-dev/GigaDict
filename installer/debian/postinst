@@ -2,7 +2,7 @@
 set -e
 
 cat > /etc/apt/sources.list.d/gigadict.list <<'EOF'
-deb [trusted=yes] https://github.com/IgorEvgenievichChebotar/GigaDict/releases/latest/download ./
+deb [trusted=yes] https://github.com/igorch-dev/GigaDict/releases/latest/download ./
 EOF
 
 if command -v udevadm >/dev/null 2>&1; then

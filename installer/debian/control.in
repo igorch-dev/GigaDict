@@ -7,7 +7,7 @@ Depends: libportaudio2, libgomp1, libx11-6, libxext6, libxft2, libfontconfig1, w
 Recommends: ydotool
 Section: sound
 Priority: optional
-Homepage: https://github.com/IgorEvgenievichChebotar/GigaDict
+Homepage: https://github.com/igorch-dev/GigaDict
 Description: Local voice input with GigaAM-v4 (INT8 ONNX)
  GigaDict is a dictation app that inserts recognized Russian speech into
  any application. The model is bundled and runs fully offline on CPU.

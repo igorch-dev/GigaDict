@@ -9,3 +9,5 @@
 *.icns binary
 *.png binary
 *.sh text eol=lf
+PKGBUILD text eol=lf
+*.install text eol=lf

@@ -1,6 +1,6 @@
 ; GigaDict — установщик Windows (Inno Setup 6)
 #ifndef AppVersion
-  #define AppVersion "0.0.1"
+  #define AppVersion "0.0.2"
 #endif
 
 #define AppName "GigaDict"
@@ -13,7 +13,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-AppSupportURL=https://github.com/IgorEvgenievichChebotar/GigaDict
+AppSupportURL=https://github.com/igorch-dev/GigaDict
 DefaultDirName={autopf}\GigaDict
 DefaultGroupName=GigaDict
 DisableProgramGroupPage=yes

@@ -4,6 +4,10 @@ __pycache__/
 *.pyc
 build/
 dist/
+pkg/
+src/
+*.pkg.tar.zst
+GigaDict-linux-x64.tar.gz
 *.spec.bak
 logs/
 config.json

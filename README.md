@@ -4,18 +4,19 @@
 
 ## Установка
 
-Скачайте архив для своей системы со страницы [Releases](https://github.com/IgorEvgenievichChebotar/GigaDict/releases):
+Скачайте архив для своей системы со страницы [Releases](https://github.com/igorch-dev/GigaDict/releases):
 
 | Система | Файл |
 |---|---|
 | Windows 10/11 x64 | `GigaDict-windows-x64-setup.exe` / `.zip` |
-| Linux x64 | `gigadict_0.0.1_amd64.deb` / `.tar.gz` |
+| Ubuntu / Debian x64 | `gigadict_0.0.2_amd64.deb` / `.tar.gz` |
+| CachyOS / Arch Linux x64 | `gigadict-0.0.2-1-x86_64.pkg.tar.zst` |
 
 **Windows.** Запустите `GigaDict-windows-x64-setup.exe` — установка в профиль пользователя (без прав администратора), ярлыки в «Пуске» и на рабочем столе, штатное удаление через «Приложения». Либо распакуйте портативный `GigaDict-windows-x64.zip` и запустите `GigaDict.exe`.
 
 **Ubuntu / Debian.** Установите пакет:
 ```bash
-sudo apt install ./gigadict_0.0.1_amd64.deb
+sudo apt install ./gigadict_0.0.2_amd64.deb
 ```
 Пакет ставит приложение в `/opt/gigadict`, ярлык в меню, иконку и подключает APT-репозиторий. Дальнейшие обновления — обычным образом:
 ```bash
@@ -23,7 +24,13 @@ sudo apt update && sudo apt upgrade
 ```
 Зависимости (звук, буфер обмена, X11) подтянутся автоматически.
 
-**Linux без пакета.** Портативный `GigaDict-linux-x64.tar.gz`: распакуйте и запустите `./GigaDict/GigaDict`. Нужны `libportaudio2`, `wl-clipboard` или `xclip`.
+**CachyOS / Arch Linux.** Установите пакет:
+```bash
+sudo pacman -U ./gigadict-0.0.2-1-x86_64.pkg.tar.zst
+```
+Пакет ставит приложение в `/opt/gigadict`, ярлык в меню, иконку, udev-правило и зависимости из официальных репозиториев. Обновление — новым `pacman -U` или через трей: GigaDict скачает пакет из релиза и установит его сам (потребуется пароль администратора).
+
+**Linux без пакета.** Портативный `GigaDict-linux-x64.tar.gz`: распакуйте и запустите `./GigaDict/GigaDict`. Нужны `portaudio`, `wl-clipboard` или `xclip` (в Arch/CachyOS), `libportaudio2` (в Debian/Ubuntu).
 
 **Wayland / GNOME.** Значок в трее работает через StatusNotifierItem — там же, где иконки Яндекс.Браузера и других приложений (в Ubuntu включено расширение AppIndicator). Отдельного окна нет. По умолчанию работает **Right Ctrl** и на Wayland: приложение читает клавиатуру через `/dev/input` (пакет ставит udev-правило и перезапускает udev). Если доступа к устройствам нет, GigaDict создаст системное сочетание **Ctrl+Alt+G** и покажет уведомление; сменить клавишу — трей → «Клавиша записи» (в X11 — обычный захват, в Wayland — через тот же evdev). После установки пакета, если Right Ctrl не срабатывает, один раз перезайдите в сеанс (ACL udev применяется при входе).
 
@@ -41,7 +48,7 @@ sudo apt update && sudo apt upgrade
 
 Индикатор: синий — готов, красный — запись, жёлтый — распознавание. Везде, включая Linux, это значок в трее.
 
-Сменить клавишу: **трей → Клавиша записи → Назначить клавишу…**, затем нажмите нужную клавишу (Esc — отмена). Назначается одна клавиша: модификатор (Right Ctrl/Alt), F-клавиша или Scroll Lock — обычные буквы лучше не выбирать. Там же режим «нажал-говорю» и выбор микрофона. В трее также есть **«Проверить обновления…»**: в Windows и Linux приложение само скачает и установит новый релиз (в Linux — через `pkexec`, потребуется пароль администратора), после чего перезапустится. Если GigaDict установлен не из `.deb`, приложение покажет команду `sudo apt update && sudo apt upgrade`.
+Сменить клавишу: **трей → Клавиша записи → Назначить клавишу…**, затем нажмите нужную клавишу (Esc — отмена). Назначается одна клавиша: модификатор (Right Ctrl/Alt), F-клавиша или Scroll Lock — обычные буквы лучше не выбирать. Там же режим «нажал-говорю» и выбор микрофона. В трее также есть **«Проверить обновления…»**: в Windows и Linux приложение само скачает и установит новый релиз (в Linux — через `pkexec`, потребуется пароль администратора), после чего перезапустится. Если GigaDict установлен не из пакета, приложение покажет подходящую команду: `sudo apt update && sudo apt upgrade` для Debian/Ubuntu или `sudo pacman -Syu` для CachyOS/Arch.
 
 Настройки хранятся в `config.json` (Windows: `%APPDATA%\GigaDict`, Linux: `~/.config/GigaDict`). Лог — в папке `logs` рядом.
 
@@ -60,7 +67,7 @@ GigaDict --no-tray  # без значка в трее
 
 - Окна, запущенные от имени администратора, не принимают ввод из обычного процесса.
 - Записи длиннее 30 секунд обрабатываются частями по 24 секунды.
-- Wayland: Right Ctrl работает через `/dev/input` (udev-правило в .deb). Если нет доступа — GigaDict предложит системное сочетание Ctrl+Alt+G; в других оболочках можно назначить команду `gigadict --toggle` вручную.
+- Wayland: Right Ctrl работает через `/dev/input` (udev-правило входит в .deb и пакет Arch). Если нет доступа — GigaDict предложит системное сочетание Ctrl+Alt+G; в других оболочках можно назначить команду `gigadict --toggle` вручную.
 
 ## Сборка из исходников
 
@@ -72,7 +79,7 @@ pip install -r requirements.txt
 python app_main.py
 ```
 
-Готовые сборки собираются автоматически в GitHub Actions (`.github/workflows/build.yml`) при пуше тега `v*`.
+Готовые сборки собираются автоматически в GitHub Actions (`.github/workflows/build.yml`) при пуше тега `v*`: Windows-установщик, `.deb` с APT-репозиторием, `.pkg.tar.zst` для CachyOS/Arch и портативный `.tar.gz`.
 
 Лицензия: MIT.
 
