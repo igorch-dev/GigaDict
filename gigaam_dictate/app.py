@@ -17,7 +17,8 @@ import numpy as np
 from . import __version__
 from . import config as cfgmod
 from . import hotkey, insert, ipc, sysutil
-from .audio import Recorder, list_input_devices, record_seconds
+from .audio import (Recorder, list_input_devices, record_seconds,
+                    windows_capture_snapshot, windows_device_items)
 from .engine import AsrEngine
 from .icons import COLORS, STATE_TEXT, make_icon
 
@@ -39,6 +40,15 @@ class DictateApp:
         self.state = "loading"
         self.last_text = ""
         self.devices = []
+        self._windows_snapshot = None
+        self._windows_device_lock = threading.RLock()
+        self._windows_menu_open = False
+        self._windows_menu_dirty = False
+        if sys.platform == "win32" and isinstance(cfg.get("device_index"), int):
+            # Old PortAudio numbers are not stable after reconnect/reboot.
+            # Don't blindly restore an index that can point at a different mic.
+            cfg["device_index"] = None
+            cfgmod.save_config(base, cfg)
         self.recorder = Recorder(cfg.get("device_index"))
         self.engine = AsrEngine()
         self.icon = None
@@ -119,6 +129,8 @@ class DictateApp:
             except Exception:
                 log.warning("Трей недоступен, работаю без иконки", exc_info=True)
 
+        if sys.platform == "win32":
+            threading.Thread(target=self._watch_windows_devices, daemon=True).start()
         threading.Thread(target=self._sync_autostart, daemon=True).start()
         if sys.platform.startswith("linux"):
             threading.Thread(target=self._warmup_uinput, daemon=True).start()
@@ -156,9 +168,23 @@ class DictateApp:
             original = self.icon._on_notify
 
             def on_notify(wparam, lparam):
-                if lparam == backend.win32.WM_LBUTTONUP:
+                if lparam not in (backend.win32.WM_LBUTTONUP, backend.win32.WM_RBUTTONUP):
+                    return original(wparam, lparam)
+                # Re-read immediately before opening the popup; background
+                # polling must not destroy a Win32 HMENU in TrackPopupMenuEx.
+                with self._windows_device_lock:
+                    try:
+                        self._refresh_windows_devices()
+                    except Exception:
+                        log.debug("Микрофоны ещё не обновились", exc_info=True)
+                    self._rebuild_windows_menu_locked()
+                    self._windows_menu_open = True
+                try:
                     return original(wparam, backend.win32.WM_RBUTTONUP)
-                return original(wparam, lparam)
+                finally:
+                    with self._windows_device_lock:
+                        self._windows_menu_open = False
+                        self._rebuild_windows_menu_locked()
 
             self.icon._message_handlers[backend.win32.WM_NOTIFY] = on_notify
             log.info("ЛКМ по значку трея открывает меню")
@@ -186,7 +212,8 @@ class DictateApp:
     def _load_model(self) -> None:
         started = time.perf_counter()
         try:
-            self.devices = list_input_devices()
+            if sys.platform != "win32":
+                self.devices = list_input_devices()
             try:
                 from .audio import prewarm
 
@@ -219,6 +246,10 @@ class DictateApp:
     def _current_device_label(self) -> str:
         spec = self.cfg.get("device_index")
         try:
+            if sys.platform == "win32":
+                snapshot = self._windows_snapshot or windows_capture_snapshot()
+                selected = snapshot.choose(spec)
+                return dict(windows_device_items(snapshot)).get(selected, "нет микрофона")
             import sounddevice as sd
 
             if isinstance(spec, int):
@@ -228,7 +259,9 @@ class DictateApp:
             else:
                 from .audio import pick_auto_device
 
-                idx = pick_auto_device() or sd.default.device[0]
+                idx = pick_auto_device()
+                if idx is None:
+                    idx = sd.default.device[0]
             info = sd.query_devices(idx, "input")
             return info["name"]
         except Exception:
@@ -459,6 +492,10 @@ class DictateApp:
                 # Запись разрешена и во время загрузки модели: звук
                 # запишется, а распознавание подождёт готовности модели.
                 self.state = "recording"
+                if sys.platform == "win32":
+                    # A device change or a slow cancellation of the previous
+                    # stream cannot affect this new recording.
+                    self.recorder = Recorder(self.cfg.get("device_index"))
         if busy is not None:
             now = time.monotonic()
             if now - self._last_busy_notify > 2:
@@ -480,9 +517,10 @@ class DictateApp:
             if self.state != "recording":
                 return
             self.state = "idle"
+            recorder = self.recorder
         if self._timer:
             self._timer.cancel()
-        self.recorder.cancel()
+        recorder.cancel()
         self._beep(300, 80)
         self._set_state("idle")
         log.info("Запись отменена")
@@ -598,18 +636,66 @@ class DictateApp:
         if self.icon is not None:
             self.icon.update_menu()
 
+    def _rebuild_windows_menu_locked(self):
+        if self.icon is not None and self._windows_menu_dirty and not self._windows_menu_open:
+            from .menu import to_pystray
+
+            # pystray's Menu is immutable: update_menu() alone rebuilds
+            # only the native handle of the OLD submenu.
+            self.icon.menu = to_pystray(self._build_menu())
+            self._windows_menu_dirty = False
+
+    def _refresh_windows_devices(self) -> bool:
+        # MMDevice list is live even during a recording. PortAudio is only
+        # refreshed when opening the next stream; no interruption of capture.
+        with self._windows_device_lock:
+            snapshot = windows_capture_snapshot()
+            if snapshot == self._windows_snapshot:
+                return False
+            self._windows_snapshot = snapshot
+            self.devices = windows_device_items(snapshot)
+            self._windows_menu_dirty = True
+            self._rebuild_windows_menu_locked()
+            log.info("Активных микрофонов Windows: %d", len(self.devices))
+            return True
+
+    def _watch_windows_devices(self):
+        failed = False
+        while not self._stop.is_set():
+            try:
+                self._refresh_windows_devices()
+                failed = False
+            except Exception:
+                if not failed:
+                    log.warning("Не удалось обновить список микрофонов Windows", exc_info=True)
+                failed = True
+            if self._stop.wait(1.0):
+                break
+
     def set_device(self, index) -> None:
+        if sys.platform == "win32":
+            snapshot = self._windows_snapshot
+            if snapshot is None or index not in snapshot.topology:
+                return  # device disconnected after creation of native menu
         self.cfg["device_index"] = index
-        self.recorder.device_spec = index
-        self.recorder.device_index = None
+        if sys.platform != "win32":
+            self.recorder.device_spec = index
+            self.recorder.device_index = None
         cfgmod.save_config(self.base, self.cfg)
         log.info("Микрофон: %s", self._current_device_label())
         if self.icon is not None:
             self.icon.update_menu()
 
     def refresh_devices(self, icon=None, item=None) -> None:
-        self.devices = list_input_devices()
-        self.recorder.device_spec = self.cfg.get("device_index")
+        if sys.platform == "win32":
+            try:
+                self._refresh_windows_devices()
+            except Exception:
+                log.warning("Не удалось обновить микрофоны", exc_info=True)
+                return
+        else:
+            self.devices = list_input_devices()
+            self.recorder.device_spec = self.cfg.get("device_index")
         log.info("Список микрофонов обновлён (%d устройств)", len(self.devices))
         self._notify(f"Найдено устройств: {len(self.devices)}")
         if self.icon is not None:
@@ -916,6 +1002,27 @@ class DictateApp:
     def _device_items(self):
         from .menu import Menu, MenuItem
 
+        if sys.platform == "win32":
+            snapshot = self._windows_snapshot
+            if snapshot is None:
+                try:
+                    snapshot = windows_capture_snapshot()
+                except Exception:
+                    log.debug("Первичный список микрофонов недоступен", exc_info=True)
+                    return [MenuItem("Микрофоны недоступны", enabled=False)]
+                self._windows_snapshot = snapshot
+                self.devices = windows_device_items(snapshot)
+            if not snapshot.devices:
+                return [MenuItem("Нет активных микрофонов", enabled=False)]
+            return [
+                MenuItem(label, (lambda k: lambda: self.set_device(k))(key),
+                         checked=lambda item, key=key: (
+                             self._windows_snapshot is not None
+                             and self._windows_snapshot.choose(self.cfg.get("device_index")) == key
+                         ), radio=True)
+                for key, label in windows_device_items(snapshot)
+            ]
+
         items = [
             MenuItem(
                 "Системный микрофон (по умолчанию)",
@@ -1008,7 +1115,8 @@ class DictateApp:
             )
         )
         items.append(m("Микрофон", Menu(*self._device_items())))
-        items.append(m("Обновить список микрофонов", self.refresh_devices))
+        if sys.platform != "win32":
+            items.append(m("Обновить список микрофонов", self.refresh_devices))
         items.append(Menu.SEPARATOR)
         items.append(
             m("Запускать при входе", self.toggle_autostart, checked=lambda i: self.cfg.get("autostart", False))

@@ -45,6 +45,10 @@ jobs:
         shell: bash
         run: python -c "import gigaam_dictate.app, gigaam_dictate.insert, gigaam_dictate.sysutil; print('imports ok')"
 
+      - name: Test active microphone use cases
+        shell: bash
+        run: python -m unittest discover -s tests -v
+
       - name: Download model
         shell: bash
         run: |
@@ -76,7 +80,10 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
-          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $ver = python -c "from gigaam_dictate import __version__; print(__version__)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "Release tag must match the application version."
+          }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" "installer\gigadict.iss"
 
       - uses: actions/upload-artifact@v4
@@ -140,6 +147,12 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Checksums for release files
+        shell: bash
+        run: |
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -151,6 +164,7 @@ jobs:
             artifacts/Packages
             artifacts/Packages.gz
             artifacts/Release
+            artifacts/SHA256SUMS.txt
             artifacts/*/*.deb
             artifacts/*/Packages
             artifacts/*/Packages.gz

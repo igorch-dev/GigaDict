@@ -1,6 +1,6 @@
 ; GigaDict — установщик Windows (Inno Setup 6)
 #ifndef AppVersion
-  #define AppVersion "0.0.2"
+  #define AppVersion "0.0.3"
 #endif
 
 #define AppName "GigaDict"
@@ -125,17 +125,3 @@ begin
       DelTree(ExpandConstant('{userappdata}\GigaDict'), True, True, True);
   end;
 end;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
