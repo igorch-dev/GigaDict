@@ -496,6 +496,9 @@ class DictateApp:
                     # A device change or a slow cancellation of the previous
                     # stream cannot affect this new recording.
                     self.recorder = Recorder(self.cfg.get("device_index"))
+        if busy == "recording":
+            # Held hotkeys generate repeats, not new recording requests.
+            return
         if busy is not None:
             now = time.monotonic()
             if now - self._last_busy_notify > 2:

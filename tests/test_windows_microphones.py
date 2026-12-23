@@ -30,35 +30,29 @@ class FakeIcon:
         self.refreshes += 1
 
 
-class FakePortAudio:
-    """A changing PortAudio table with intentionally reused device indices."""
-    def __init__(self):
-        self.terminates = 0
-        self.initializes = 0
-        self.opened = []
-        self.table = {A.id: 12, B.id: 17}
+class FakeNativeCapture:
+    opened = []
+    seconds = 0.5
+    failure = None
 
-    def _terminate(self):
-        self.terminates += 1
+    def __init__(self, endpoint, callback):
+        self.endpoint = endpoint
+        self.callback = callback
+        self.rate = 16000
+        self.channels = 1
+        self.error = None
 
-    def _initialize(self):
-        self.initializes += 1
+    def start(self):
+        self.opened.append(self.endpoint)
+        n = int(self.seconds * self.rate)
+        for start in range(0, n, 800):
+            count = min(800, n-start)
+            self.callback(np.full((count, 1), 0.1, dtype=np.float32), count, None, None)
 
-    def query_devices(self, index, kind):
-        assert kind == "input"
-        assert index in self.table.values(), "never capture a stale device number"
-        return {"name": "WASAPI test", "max_input_channels": 1, "default_samplerate": 16000}
+    def stop(self):
+        self.error = self.failure
 
-    def InputStream(self, **kw):
-        self.opened.append(kw["device"])
-        class Stream:
-            def start(self):
-                kw["callback"](np.full((8000, 1), 0.1, dtype=np.float32), 8000, None, None)
-            def stop(self):
-                pass
-            def close(self):
-                pass
-        return Stream()
+    close = stop
 
 
 class MicrophoneUseCases(unittest.TestCase):
@@ -178,54 +172,76 @@ class MicrophoneUseCases(unittest.TestCase):
         self.assertIsNone(load_config(self.base)["device_index"])
 
     def test_recording_uses_endpoint_id_across_reorder_and_default_fallback(self):
-        fake = FakePortAudio()
+        FakeNativeCapture.opened = []
         topology = [snapshot(A, B, default=B.id)]
-        with patch.object(audio.sys, "platform", "win32"), patch.object(audio, "sd", fake), patch.object(
+        with patch.object(audio.sys, "platform", "win32"), patch.object(
             audio, "windows_capture_snapshot", side_effect=lambda: topology[0]
-        ), patch.object(
-            win_audio, "wasapi_index_by_id", side_effect=lambda sd, key: fake.table.get(key)
-        ), patch.object(audio, "_windows_topology", None), patch.object(audio, "_windows_reservations", 0):
+        ), patch("gigaam_dictate.win_capture.WindowsCapture", FakeNativeCapture):
             first = audio.Recorder(A.id)
             first.start()
-            self.assertEqual(fake.opened, [12])
-            self.assertEqual(fake.terminates, 1)
             topology[0] = snapshot(B, default=B.id)
-            # Other recorder cannot reset the table while a stream is active.
             simultaneous = audio.Recorder(A.id)
             simultaneous.start()
-            self.assertEqual(fake.opened, [12, 17])
-            self.assertEqual(fake.terminates, 1)
             self.assertEqual(first.stop().size, 8000)
             simultaneous.cancel()
-            fake.table = {B.id: 12}  # old index now belongs to a different device
-            fallback = audio.Recorder(A.id)
-            fallback.start()
-            self.assertEqual(fake.opened[-1], 12)
-            self.assertEqual(fake.terminates, 2)
-            fallback.stop()
-            topology[0] = snapshot(A, B, default=B.id)
-            fake.table = {B.id: 12, A.id: 21}
+            topology[0] = snapshot(B, A, default=B.id)
             restored = audio.Recorder(A.id)
             restored.start()
-            self.assertEqual(fake.opened[-1], 21)
             self.assertTrue(np.allclose(restored.stop(), 0.1))
-            self.assertEqual(audio._windows_reservations, 0)
+            self.assertEqual(FakeNativeCapture.opened, [A.id, B.id, A.id])
             topology[0] = snapshot()
             with self.assertRaises(RuntimeError):
                 audio.Recorder(A.id).start()
-            self.assertEqual(len(fake.opened), 4)
+            self.assertEqual(len(FakeNativeCapture.opened), 3)
 
-    def test_missing_exact_wasapi_identity_never_opens_another_mic(self):
-        fake = FakePortAudio()
-        with patch.object(audio.sys, "platform", "win32"), patch.object(audio, "sd", fake), patch.object(
+    def test_long_recording_reaches_text_insertion_and_next_recording(self):
+        d = self.app_with(A.id)
+        d._engine_ready.set()
+        with patch.object(audio.sys, "platform", "win32"), patch.object(
             audio, "windows_capture_snapshot", return_value=snapshot(A, default=A.id)
-        ), patch.object(win_audio, "wasapi_index_by_id", return_value=None), patch.object(
-            audio, "_windows_topology", None
-        ), patch.object(audio, "_windows_reservations", 0):
-            with self.assertRaises(RuntimeError):
-                audio.Recorder(A.id).start()
-            self.assertEqual(fake.opened, [])
-            self.assertEqual(audio._windows_reservations, 0)
+        ), patch("gigaam_dictate.win_capture.WindowsCapture", FakeNativeCapture), patch.object(
+            d, "engine"
+        ) as engine, patch.object(app.insert, "foreground_title", return_value="test"), patch.object(
+            app.insert, "insert_text"
+        ) as insert:
+            engine.ready = True
+            engine.transcribe.return_value = "test transcription"
+            for duration in (2, 10, 21, 60, 120, 2):
+                with patch.object(FakeNativeCapture, "seconds", duration):
+                    d.recorder = audio.Recorder(A.id)
+                    d.recorder.start_async()
+                    d.state = "processing"
+                    d._process()
+                    self.assertEqual(engine.transcribe.call_args.args[0].size, duration * 16000)
+                    self.assertEqual(insert.call_args.args[0], "test transcription")
+                    self.assertEqual(d.state, "idle")
+            self.assertEqual(insert.call_count, 6)
+
+    def test_hotkey_repeat_does_not_interrupt_recording_or_notify(self):
+        d = self.app_with(A.id)
+        d.state = "recording"
+        recorder = d.recorder
+        with patch.object(d, "_notify") as notify:
+            for _ in range(120):
+                d.begin()
+            notify.assert_not_called()
+            self.assertIs(d.recorder, recorder)
+            self.assertEqual(d.state, "recording")
+
+    def test_capture_error_is_not_silently_inserted_as_partial_text(self):
+        d = self.app_with(A.id)
+        d._engine_ready.set()
+        with patch.object(audio.sys, "platform", "win32"), patch.object(
+            audio, "windows_capture_snapshot", return_value=snapshot(A, default=A.id)
+        ), patch("gigaam_dictate.win_capture.WindowsCapture", FakeNativeCapture), patch.object(
+            FakeNativeCapture, "failure", OSError("device disconnected")
+        ), patch.object(d, "_notify") as notify, patch.object(app.insert, "insert_text") as insert:
+            d.recorder = audio.Recorder(A.id)
+            d.recorder.start()
+            d._process()
+            insert.assert_not_called()
+            self.assertIn("device disconnected", notify.call_args.args[0])
+            self.assertEqual(d.state, "idle")
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Core Audio")
@@ -236,11 +252,6 @@ class NativeWindowsInventory(unittest.TestCase):
         self.assertTrue(all(d.name and d.id.startswith("{0.0.1.") for d in snap.devices))
         self.assertTrue(snap.default is None or snap.default in snap.topology)
         self.assertTrue(all(not audio.is_virtual(d.name) for d in snap.devices))
-        # Runner may have no audio hardware. On a PC with active inputs,
-        # verify exact mapping from actual PortAudio without recording.
-        if snap.devices and audio.sd is not None:
-            for d in snap.devices:
-                self.assertIsNotNone(win_audio.wasapi_index_by_id(audio.sd, d.id))
 
 
 if __name__ == "__main__":

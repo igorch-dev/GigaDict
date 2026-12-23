@@ -11,7 +11,10 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 try:  # PortAudio может отсутствовать (headless/Linux без libportaudio2)
-    import sounddevice as sd
+    if sys.platform == "win32":
+        sd = None  # native WASAPI; do not initialise legacy host APIs
+    else:
+        import sounddevice as sd
 
     AUDIO_ERROR = None
 except Exception as _ex:  # noqa: BLE001
@@ -67,56 +70,6 @@ def windows_capture_snapshot():
 
     return capture_snapshot(lambda name: is_virtual(name)
                             or any(h in name.lower() for h in NON_MIC_HINTS))
-
-
-_windows_lock = threading.RLock()
-_windows_reservations = 0
-_windows_topology = None
-
-def _reset_portaudio():
-    # PortAudio's Windows device table is cached at initialization. Rebuild
-    # only in our own process, never while any recorder (including prewarm or
-    # test recording) owns a stream/reservation.
-    sd._terminate()
-    sd._initialize()
-
-
-def _reserve_windows_device(spec):
-    from .win_audio import wasapi_index_by_id
-
-    global _windows_reservations, _windows_topology
-    with _windows_lock:
-        snapshot = windows_capture_snapshot()
-        endpoint = snapshot.choose(spec)
-        if endpoint is None:
-            raise RuntimeError("Нет активных физических микрофонов Windows")
-        if _windows_reservations == 0:
-            reset = snapshot.topology != _windows_topology
-            if reset:
-                _reset_portaudio()
-                _windows_topology = snapshot.topology
-            index = wasapi_index_by_id(sd, endpoint)
-            if index is None and not reset:
-                # The driver may have re-created PortAudio indices without
-                # changing the set of Windows endpoint IDs.
-                _reset_portaudio()
-                index = wasapi_index_by_id(sd, endpoint)
-        else:
-            index = wasapi_index_by_id(sd, endpoint)
-        if index is None:
-            # Never silently open a different (possibly loopback) endpoint.
-            _windows_topology = None
-            raise RuntimeError("Активный микрофон ещё недоступен через WASAPI")
-        _windows_reservations += 1
-        return index
-
-
-def _release_windows_device(failed=False):
-    global _windows_reservations, _windows_topology
-    with _windows_lock:
-        _windows_reservations -= 1
-        if failed:
-            _windows_topology = None
 
 
 def windows_device_items(snapshot):
@@ -214,7 +167,6 @@ class Recorder:
         self.channels = 1
         self.device_label = "?"
         self.device_index = None
-        self._windows_reserved = False
         self._close_lock = threading.Lock()
 
     @property
@@ -223,10 +175,6 @@ class Recorder:
 
     def _resolve_device(self):
         spec = self.device_spec
-        if sys.platform == "win32":
-            index = _reserve_windows_device(spec)
-            self._windows_reserved = True
-            return index
         if isinstance(spec, int):
             return spec
         if spec is None:
@@ -250,11 +198,6 @@ class Recorder:
         )
         self.stream.start()
 
-    def _release_device(self, failed=False):
-        if self._windows_reserved:
-            self._windows_reserved = False
-            _release_windows_device(failed)
-
     def _close_stream(self):
         stream, self.stream = self.stream, None
         if stream is None:
@@ -269,28 +212,46 @@ class Recorder:
             except Exception:
                 log.warning("Ошибка закрытия потока", exc_info=True)
 
-    def _close_and_release(self, failed=False):
+    def _close_and_release(self):
         with self._close_lock:
-            try:
-                self._close_stream()
-            finally:
-                self._release_device(failed)
+            stream = self.stream
+            self._close_stream()
+            if sys.platform == "win32" and stream is not None:
+                if stream.error is not None:
+                    self._start_error = stream.error
+
+    def _start_windows(self):
+        from .win_capture import WindowsCapture
+
+        snapshot = windows_capture_snapshot()
+        endpoint = snapshot.choose(self.device_spec)
+        if endpoint is None:
+            raise RuntimeError("No active Windows microphone")
+        self.device_index = endpoint
+        self.device_label = next(d.name for d in snapshot.devices if d.id == endpoint)
+        with self._lock:
+            self._chunks = []
+        self.stream = WindowsCapture(endpoint, self._callback)
+        self.stream.start()
+        self.sr, self.channels = self.stream.rate, self.stream.channels
 
     def _start_impl(self):
+        if sys.platform == "win32":
+            try:
+                self._start_windows()
+            except Exception:
+                self._close_and_release()
+                raise
+            return
         if sd is None:
             raise RuntimeError(f"Аудиоподсистема недоступна: {AUDIO_ERROR}")
         try:
             device = self._resolve_device()
             self.device_index = device
-            if sys.platform == "win32":
-                # Exact WASAPI mapping; a disappearing device is an error,
-                # not a reason to open another endpoint behind the user's back.
-                info = sd.query_devices(device, "input")
-            else:
-                try:
-                    info = sd.query_devices(device if device is not None else sd.default.device[0], "input")
-                except Exception:
-                    info = sd.query_devices(kind="input")
+            try:
+                info = sd.query_devices(device if device is not None else sd.default.device[0], "input")
+            except Exception:
+                info = sd.query_devices(kind="input")
             self.device_label = info["name"]
             self.channels = max(1, min(2, int(info.get("max_input_channels", 1))))
             self.sr = int(round(info.get("default_samplerate") or 48000))
@@ -304,7 +265,7 @@ class Recorder:
                 self.sr = TARGET_SR
                 self._open(self.sr)
         except Exception:
-            self._close_and_release(failed=True)
+            self._close_and_release()
             raise
 
     def start(self):
@@ -346,8 +307,7 @@ class Recorder:
     def stop(self) -> np.ndarray:
         self.wait_ready(5.0)
         if sys.platform == "win32" and not self._ready.is_set():
-            # The opening thread still owns the reservation. Never reset
-            # PortAudio underneath it; close asynchronously when it returns.
+            # Close asynchronously if the native opening call is still pending.
             threading.Thread(target=self._close_when_ready, daemon=True).start()
             self._start_error = RuntimeError("Микрофон не открылся вовремя")
             return np.zeros(0, dtype=np.float32)

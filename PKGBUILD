@@ -1,6 +1,6 @@
 # Maintainer: Igor Chebotar <giborg@inbox.ru>
 pkgname=gigadict
-pkgver=0.0.3
+pkgver=0.0.4
 pkgrel=1
 pkgdesc="Offline voice input with GigaAM-v4 (INT8 ONNX)"
 arch=('x86_64')
